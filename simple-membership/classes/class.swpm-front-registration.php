@@ -180,11 +180,9 @@ class SwpmFrontRegistration extends SwpmRegistration {
 		}
 
 		//Validate swpm level hash data.
-		$hash_val_posted = sanitize_text_field( $_POST['swpm_level_hash'] );
+		$hash_val_posted = isset( $_POST['swpm_level_hash'] ) && is_string( $_POST['swpm_level_hash'] ) ? sanitize_text_field( wp_unslash( $_POST['swpm_level_hash'] ) ) : '';
 		$level_value     = SwpmForm::get_membership_level_from_request();
-		$swpm_p_key      = get_option( 'swpm_private_key_one' );
-		$hash_val        = md5( $swpm_p_key . '|' . $level_value );
-		if ( $hash_val != $hash_val_posted ) {//Level hash validation failed.
+		if ( ! SwpmUtils::is_valid_registration_level_hash( $level_value, $hash_val_posted ) ) {//Level hash validation failed.
 			$msg  = '<p>Error! Security check failed for membership level validation.</p>';
 			$msg .= '<p>The submitted membership level data does not seem to be authentic.</p>';
 			$msg .= '<p>If you are using caching please empty the cache data and try again.</p>';
@@ -314,11 +312,14 @@ class SwpmFrontRegistration extends SwpmRegistration {
 		$member_info['member_since'] = SwpmUtils::get_current_date_in_wp_zone(); //gmdate( 'Y-m-d' );
 		$member_info['subscription_starts'] = SwpmUtils::get_current_date_in_wp_zone(); //gmdate( 'Y-m-d' );
 
-		$membership_level_id = filter_input( INPUT_POST, 'swpm_membership_level', FILTER_SANITIZE_NUMBER_INT );
+		//The level of the new member: the paid member's level, or the verified free level. The account status and email activation settings
+		//are read from this level (not from the swpm_membership_level form field, which can differ from the signed level value).
 		if ( $paid_member !== null ) {
 			$membership_level_id = $paid_member->membership_level;
-			$this->email_activation = get_option( 'swpm_email_activation_lvl_' . $membership_level_id );
+		} else {
+			$membership_level_id = $free_level;
 		}
+		$this->email_activation = get_option( 'swpm_email_activation_lvl_' . $membership_level_id );
 
 		/**
 		 * Determine the account status for the new member record.
@@ -804,22 +805,18 @@ class SwpmFrontRegistration extends SwpmRegistration {
 
 		$member_id = isset( $_GET['swpm_member_id'] ) ? filter_var( $_GET['swpm_member_id'], FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 1 ) ) ) : false;
 
-		$member = SwpmMemberUtils::get_user_by_id( $member_id );
-		if ( empty( $member ) ) {
-			//can't find member
-			echo esc_html__( "Can't find member account.", 'simple-membership' );
-			wp_die();
-		}
-		if ( $member->account_state !== 'activation_required' ) {
-			//account already active
-			echo esc_html__( 'Account already active. ', 'simple-membership' ) . '<a href="' . esc_url( $login_page_url ) . '">' . esc_html__( 'click here', 'simple-membership' ) . '</a>' . esc_html__( ' to log in.', 'simple-membership' );
-			wp_die();
+		//The activation code is checked first. A missing member, an active account, a wrong code and a used link all get the same
+		//"invalid or expired" response, so the link can't be used to find out which member IDs exist or are active (member enumeration).
+		$code = isset( $_GET['swpm_token'] ) && is_string( $_GET['swpm_token'] ) ? sanitize_text_field( wp_unslash( $_GET['swpm_token'] ) ) : '';
+		$act_data = $member_id ? get_option( 'swpm_email_activation_data_usr_' . $member_id ) : false;
+		if ( empty( $code ) || ! SwpmEmailActivation::is_valid( $act_data ) || ! hash_equals( $act_data['act_code'], $code ) ) {
+			//No valid activation code for this member ID.
+			wp_die( wp_kses_post( SwpmEmailActivation::invalid_link_message( $member_id ) ));
 		}
 
-		$code = isset( $_GET['swpm_token'] ) && is_string( $_GET['swpm_token'] ) ? sanitize_text_field( wp_unslash( $_GET['swpm_token'] ) ) : '';
-		$act_data = get_option( 'swpm_email_activation_data_usr_' . $member_id );
-		if ( empty( $code ) || ! SwpmEmailActivation::is_valid( $act_data ) || ! hash_equals( $act_data['act_code'], $code ) ) {
-			//code mismatch
+		$member = SwpmMemberUtils::get_user_by_id( $member_id );
+		if ( empty( $member ) || $member->account_state !== 'activation_required' ) {
+			//A valid code, but the member was deleted or the account was activated another way (example: by the admin).
 			wp_die( wp_kses_post( SwpmEmailActivation::invalid_link_message( $member_id ) ));
 		}
 		//activation code match
